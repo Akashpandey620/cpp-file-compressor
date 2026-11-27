@@ -1,0 +1,129 @@
+```cpp
+#include <iostream>
+#include <fstream>
+#include <queue>
+#include <unordered_map>
+#include <vector>
+#include <string>
+#include <cstdint>
+#include <iomanip>
+
+using namespace std;
+
+struct HuffmanNode {
+    unsigned char ch;
+    uint64_t freq;
+    HuffmanNode* left;
+    HuffmanNode* right;
+
+    HuffmanNode(unsigned char c, uint64_t f)
+        : ch(c), freq(f), left(nullptr), right(nullptr) {}
+
+    HuffmanNode(uint64_t f, HuffmanNode* l, HuffmanNode* r)
+        : ch(0), freq(f), left(l), right(r) {}
+};
+
+struct CompareNode {
+    bool operator()(HuffmanNode* a, HuffmanNode* b) {
+        return a->freq > b->freq;
+    }
+};
+
+class HuffmanCompressor {
+private:
+    void buildCodes(HuffmanNode* node, const string& prefix,
+                    unordered_map<unsigned char, string>& codes) {
+        if (!node) return;
+        if (!node->left && !node->right) {
+            codes[node->ch] = prefix.empty() ? "0" : prefix;
+            return;
+        }
+        buildCodes(node->left, prefix + "0", codes);
+        buildCodes(node->right, prefix + "1", codes);
+    }
+
+    void freeTree(HuffmanNode* node) {
+        if (!node) return;
+        freeTree(node->left);
+        freeTree(node->right);
+        delete node;
+    }
+
+    HuffmanNode* buildTree(const unordered_map<unsigned char, uint64_t>& freqMap) {
+        priority_queue<HuffmanNode*, vector<HuffmanNode*>, CompareNode> pq;
+        for (const auto& entry : freqMap) {
+            pq.push(new HuffmanNode(entry.first, entry.second));
+        }
+
+        if (pq.empty()) return nullptr;
+
+        while (pq.size() > 1) {
+            HuffmanNode* left = pq.top(); pq.pop();
+            HuffmanNode* right = pq.top(); pq.pop();
+            pq.push(new HuffmanNode(left->freq + right->freq, left, right));
+        }
+        return pq.top();
+    }
+
+public:
+    bool compress(const string& inputPath, const string& outputPath) {
+        ifstream inFile(inputPath, ios::binary);
+        if (!inFile.is_open()) {
+            cerr << "Error: Cannot open input file '" << inputPath << "'\n";
+            return false;
+        }
+
+        vector<unsigned char> data((istreambuf_iterator<char>(inFile)),
+                                    istreambuf_iterator<char>());
+        inFile.close();
+
+        if (data.empty()) {
+            cerr << "Error: Input file is empty.\n";
+            return false;
+        }
+
+        unordered_map<unsigned char, uint64_t> freqMap;
+        for (unsigned char byte : data) {
+            freqMap[byte]++;
+        }
+
+        HuffmanNode* root = buildTree(freqMap);
+        unordered_map<unsigned char, string> codes;
+        buildCodes(root, "", codes);
+
+        ofstream outFile(outputPath, ios::binary);
+        if (!outFile.is_open()) {
+            cerr << "Error: Cannot open output file '" << outputPath << "'\n";
+            freeTree(root);
+            return false;
+        }
+
+        // Write header: original size + frequency table size + entries
+        uint64_t originalSize = data.size();
+        uint32_t tableSize = static_cast<uint32_t>(freqMap.size());
+        outFile.write(reinterpret_cast<const char*>(&originalSize), sizeof(originalSize));
+        outFile.write(reinterpret_cast<const char*>(&tableSize), sizeof(tableSize));
+
+        for (const auto& entry : freqMap) {
+            unsigned char ch = entry.first;
+            uint64_t freq = entry.second;
+            outFile.write(reinterpret_cast<const char*>(&ch), sizeof(ch));
+            outFile.write(reinterpret_cast<const char*>(&freq), sizeof(freq));
+        }
+
+        // Write bit-packed compressed stream
+        unsigned char buffer = 0;
+        int bitCount = 0;
+        for (unsigned char byte : data) {
+            const string& code = codes[byte];
+            for (char bit : code) {
+                buffer = static_cast<unsigned char>((buffer << 1) | (bit - '0'));
+                bitCount++;
+                if (bitCount == 8) {
+                    outFile.put(static_cast<char>(buffer));
+                    buffer = 0;
+                    bitCount = 0;
+                }
+            }
+        }
+        if (bitCount > 0) {
